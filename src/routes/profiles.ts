@@ -59,9 +59,10 @@ export const profileRoutes: FastifyPluginAsync = async (app) => {
     return profile;
   });
 
-  // Record a click event separately so analytics writes stay explicit and easy to discuss.
+  // A client generates one UUID per logical click and reuses it after a timeout.
   app.post("/links/:slug/click", async (request, reply) => {
     const { slug } = clickParamsSchema.parse(request.params);
+    const eventKey = z.uuidv4().optional().parse(request.headers["idempotency-key"]);
 
     const link = await app.dependencies.prisma.link.findFirst({
       where: {
@@ -79,9 +80,12 @@ export const profileRoutes: FastifyPluginAsync = async (app) => {
       });
     }
 
-    await app.dependencies.prisma.clickEvent.create({
+    // Let the unique index arbitrate concurrent retries across server processes.
+    await app.dependencies.prisma.clickEvent.createMany({
+      skipDuplicates: true,
       data: {
         linkId: link.id,
+        eventKey: eventKey ?? null,
         referrer: referrerOrigin(request.headers.referer),
         userAgent: request.headers["user-agent"]?.slice(0, 256) ?? null,
         ipHash: hashIpAddress(request.ip, app.dependencies.env.IP_HASH_SALT) ?? null

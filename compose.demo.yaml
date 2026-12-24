@@ -1,0 +1,29 @@
+# A separate project keeps review traffic away from the development database.
+name: linkboard-demo
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: demo
+      POSTGRES_PASSWORD: disposable
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d demo -h 127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  verify:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:disposable@db:5432/demo
+      ADMIN_API_KEY: disposable-demo-admin
+      IP_HASH_SALT: disposable-demo-salt
+      ALLOW_INTEGRATION_WRITES: "true"
+    volumes:
+      - ./scripts:/app/scripts:ro
+    command: ["sh", "-ec", "node node_modules/prisma/build/index.js migrate deploy && exec node scripts/smoke.mjs"]

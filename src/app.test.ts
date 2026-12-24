@@ -30,7 +30,7 @@ function buildPrismaStub(): PrismaClientLike {
       update: vi.fn()
     },
     clickEvent: {
-      create: vi.fn()
+      createMany: vi.fn()
     },
     $connect: vi.fn(),
     $queryRaw: vi.fn(),
@@ -158,7 +158,7 @@ describe("createApp", () => {
     });
 
     expect(response.statusCode).toBe(202);
-    expect(prisma.clickEvent.create).toHaveBeenCalledWith(
+    expect(prisma.clickEvent.createMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           linkId: "link_123"
@@ -181,7 +181,7 @@ describe("createApp", () => {
     });
 
     expect(response.statusCode).toBe(202);
-    expect(prisma.clickEvent.create).toHaveBeenCalledWith(
+    expect(prisma.clickEvent.createMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           linkId: "link_456"
@@ -189,6 +189,35 @@ describe("createApp", () => {
       })
     );
   });
+
+  it("rejects malformed retry keys before any database access", async () => {
+    const response = await makeApp().inject({
+      method: "POST", url: "/links/github/click", headers: { "idempotency-key": "bad" }
+    });
+    expect(response.statusCode).toBe(400);
+    expect(prisma.link.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("protects daily reports and distinguishes missing links from empty days", async () => {
+    const app = makeApp();
+    const url = "/admin/links/github/analytics/daily?start=2024-01-01&end=2024-03-31";
+    expect((await app.inject(url)).statusCode).toBe(401);
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    vi.mocked(prisma.$queryRaw).mockResolvedValueOnce([]);
+    const response = await app.inject({ url, headers: { "x-api-key": testEnv.ADMIN_API_KEY } });
+    expect(response.statusCode).toBe(404);
+  });
+
+  it.each(["2024-02-30", "2024-01-01", "2023-12-31", "2024-04-01"])(
+    "rejects invalid or oversized windows ending %s before SQL", async end => {
+      const response = await makeApp().inject({
+        url: "/admin/links/github/analytics/daily?start=2024-01-01&end=" + end,
+        headers: { "x-api-key": testEnv.ADMIN_API_KEY }
+      });
+      expect(response.statusCode).toBe(400);
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    }
+  );
 
   it("reports database readiness and unavailable state", async () => {
     const app = makeApp();
@@ -231,7 +260,7 @@ describe("createApp", () => {
     const app = makeApp();
     vi.mocked(prisma.link.findFirst).mockResolvedValue({ id: "link_123" } as any);
     await app.inject({ method: "POST", url: "/links/github/click", remoteAddress: "192.0.2.10", headers: { "x-forwarded-for": "203.0.113.42", referer: "https://user:pass@example.com/private?token=secret", "user-agent": "a".repeat(1000) } });
-    expect(prisma.clickEvent.create).toHaveBeenCalledWith({ data: { linkId: "link_123", referrer: "https://example.com", userAgent: "a".repeat(256), ipHash: hashIpAddress("192.0.2.10", testEnv.IP_HASH_SALT) } });
+    expect(prisma.clickEvent.createMany).toHaveBeenCalledWith({ skipDuplicates: true, data: { eventKey: null, linkId: "link_123", referrer: "https://example.com", userAgent: "a".repeat(256), ipHash: hashIpAddress("192.0.2.10", testEnv.IP_HASH_SALT) } });
   });
 
   it("limits writes even when forwarded addresses change", async () => {

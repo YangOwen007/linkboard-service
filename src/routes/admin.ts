@@ -1,5 +1,6 @@
 import { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { dailyClicks } from "../lib/daily-clicks.js";
 
 function toNullableString(value: string | undefined) {
   // Prisma create/update inputs prefer null for optional database fields.
@@ -43,11 +44,10 @@ const analyticsParamsSchema = z.object({
 });
 
 export const adminRoutes: FastifyPluginAsync = async (app) => {
-  // Protect the entire admin surface with one shared API key pre-handler.
+  // Authenticate before parsing request bodies, including for analytics.
   app.register(async (protectedApp) => {
     protectedApp.addHook("onRequest", protectedApp.verifyAdmin);
 
-    // Admin listing keeps demos simple and makes it easier to inspect seeded data.
     protectedApp.get("/profiles", async () => {
       return protectedApp.dependencies.prisma.profile.findMany({
         orderBy: { createdAt: "desc" },
@@ -60,7 +60,6 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       });
     });
 
-    // Create profiles explicitly so the project demonstrates data validation and persistence.
     protectedApp.post("/profiles", async (request, reply) => {
       const body = createProfileBodySchema.parse(request.body);
 
@@ -77,7 +76,6 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(201).send(profile);
     });
 
-    // Create links independently because links are the analytics unit we track later.
     protectedApp.post("/links", async (request, reply) => {
       const body = createLinkBodySchema.parse(request.body);
 
@@ -88,7 +86,7 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(201).send(link);
     });
 
-    // A focused update route is enough for the MVP while still showing realistic mutating APIs.
+    // Omit absent fields while preserving explicit false values.
     protectedApp.patch("/links/:id", async (request) => {
       const { id } = linkParamsSchema.parse(request.params);
       const body = updateLinkBodySchema.parse(request.body);
@@ -105,7 +103,14 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       });
     });
 
-    // This analytics route makes the project easier to demo as a real service, not just CRUD.
+    protectedApp.get("/links/:slug/analytics/daily", async (request, reply) => {
+      const { slug } = analyticsParamsSchema.parse(request.params);
+      const days = await dailyClicks(protectedApp.dependencies.prisma, slug, request.query);
+      if (!days.length) return reply.code(404).send({ error: "NotFound", message: "Link not found" });
+      return { slug, days };
+    });
+
+    // Keep the original lifetime summary independent of the reporting window.
     protectedApp.get("/links/:slug/analytics", async (request, reply) => {
       const { slug } = analyticsParamsSchema.parse(request.params);
 

@@ -38,11 +38,13 @@ model Link {
 model ClickEvent {
   id        String   @id @default(cuid())
   linkId     String
+  eventKey   String?  @db.Uuid
   referrer   String?
   userAgent  String?
   ipHash     String?
   clickedAt  DateTime @default(now())
   link       Link     @relation(fields: [linkId], references: [id], onDelete: Cascade)
 
+  @@unique([linkId, eventKey])
   @@index([linkId, clickedAt])
 }

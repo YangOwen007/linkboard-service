@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createApp } from "../dist/src/app.js";
 import { PrismaClient } from "@prisma/client";
 
@@ -29,11 +30,46 @@ try {
   const link = await request("/admin/links", "POST", { profileId, slug, title: "Test", url: "https://example.com", position: 1 });
   assert.equal(link.status, 201);
   const linkId = (await link.json()).id;
-  assert.equal((await request(`/profiles/${profile.handle}`)).status, 200);
-  assert.equal((await request(`/links/${slug}/click`, "POST", undefined, false)).status, 202);
-  assert.equal((await (await request(`/admin/links/${slug}/analytics`)).json()).totalClicks, 1);
+  const publicProfile = () => request(`/profiles/${profile.handle}`, "GET", undefined, false);
+  assert.equal((await (await publicProfile()).json()).links[0].slug, slug);
+
+  // Simulate a client retrying before the first response arrives.
+  const click = (target, eventKey) => fetch(base + `/links/${target}/click`, {
+    method: "POST", headers: eventKey ? { "idempotency-key": eventKey } : {}
+  });
+  const analytics = `/admin/links/${slug}/analytics`;
+  const total = async () => (await (await request(analytics)).json()).totalClicks;
+  const eventKey = randomUUID();
+  const retries = await Promise.all(Array.from({ length: 12 }, () => click(slug, eventKey)));
+  for (const response of retries) assert.equal(response.status, 202);
+  assert.equal(await total(), 1);
+  console.log("12 concurrent submissions with one key produced 1 event.");
+  await click(slug, randomUUID());
+  await click(slug);
+  await click(slug);
+  assert.equal(await total(), 4);
+
+  // A second link isolates deterministic fixtures from the real clock.
+  const other = await prisma.link.create({
+    data: { profileId, slug: slug + "-daily", title: "Daily", url: "https://example.org", position: 2 }
+  });
+  await click(other.slug, eventKey);
+  assert.equal(await prisma.clickEvent.count({ where: { linkId: other.id } }), 1);
+  const times = ["2024-02-28T00:00:00Z", "2024-02-28T23:59:59.999Z", "2024-03-01T00:00:00Z", "2024-03-02T00:00:00Z"];
+  await prisma.clickEvent.createMany({
+    data: times.map(time => ({ linkId: other.id, clickedAt: new Date(time) }))
+  });
+  const report = await request(`/admin/links/${other.slug}/analytics/daily?start=2024-02-28&end=2024-03-02`);
+  assert.deepEqual(await report.json(), { slug: other.slug, days: [
+    { date: "2024-02-28", clicks: 2 },
+    { date: "2024-02-29", clicks: 0 },
+    { date: "2024-03-01", clicks: 1 }
+  ] });
+  console.log("Daily UTC totals passed including leap day and the exclusive end boundary.");
   assert.equal((await request(`/admin/links/${linkId}`, "PATCH", { isActive: false })).status, 200);
   assert.equal((await request(`/links/${slug}/click`, "POST", undefined, false)).status, 404);
+  assert.ok(!(await (await publicProfile()).json()).links.some(item => item.slug === slug));
+  assert.equal(await total(), 4);
   assert.equal((await request("/admin/links/missing", "PATCH", { title: "Missing" })).status, 404);
   console.log("Database smoke passed: readiness, auth, create, duplicate, read, click, analytics, deactivate, missing update.");
 } finally {
